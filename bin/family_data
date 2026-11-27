@@ -1,0 +1,46 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'psych'
+require 'tempfile'
+require_relative '../config'
+require_relative '../lib/services/family_store'
+
+operation, path = ARGV
+unless ARGV.size == 2 && %w[export restore].include?(operation)
+  abort 'Usage: bundle exec ruby bin/family_data (export|restore) PATH'
+end
+
+path = File.expand_path(path)
+if path == File.expand_path(FAMILY_DB_PATH) || File.identical?(path, FAMILY_DB_PATH)
+  abort 'The YAML path must differ from the SQLite database path'
+end
+
+begin
+  case operation
+  when 'export'
+    abort "Database not found: #{FAMILY_DB_PATH}" unless File.file?(FAMILY_DB_PATH)
+
+    store = FamilyStore.new(FAMILY_DB_PATH)
+    Tempfile.create('.family-export', File.dirname(path)) do |temp|
+      temp.write(Psych.dump({ 'version' => 1, 'records' => store.records }))
+      temp.flush
+      temp.fsync
+      temp.close
+      File.rename(temp.path, path)
+    end
+  when 'restore'
+    snapshot = Psych.safe_load_file(path)
+    records = snapshot['records'] if snapshot.is_a?(Hash) && snapshot['version'] == 1
+    unless records.is_a?(Array) && records.all? { |record| record.is_a?(Hash) && record.keys.sort == FamilyStore::COLUMNS.sort }
+      abort 'Invalid family backup'
+    end
+
+    store = FamilyStore.new(FAMILY_DB_PATH)
+    store.restore(records)
+  end
+rescue ArgumentError, SystemCallError, Psych::Exception, SQLite3::Exception => e
+  abort "Family backup #{operation} failed: #{e.message}"
+ensure
+  store&.close
+end

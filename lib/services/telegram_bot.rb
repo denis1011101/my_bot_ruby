@@ -2,11 +2,14 @@
 
 require 'faraday'
 require 'json'
-require 'yaml'
 require_relative 'yaml_manager'
 require_relative 'state_manager'
+require_relative '../utils/logger'
 
+# Telegram API transport with a persisted polling cursor.
 class TelegramBot
+  UPDATE_LIMIT = 100
+
   attr_reader :token, :admin_chat_id, :file, :yaml_manager
 
   def initialize(token, admin_chat_id, file)
@@ -17,54 +20,57 @@ class TelegramBot
     @state_manager = StateManager.new
   end
 
-  def send_message(message)
-    Utils.log "send telegram message: #{message}"
+  def send_message(message, chat_id: admin_chat_id, parse_mode: 'html')
+    body = { chat_id: chat_id, text: message }
+    body[:parse_mode] = parse_mode if parse_mode
+    !request(:post, 'sendMessage', body: body).nil?
+  end
 
-    response = Faraday.post("https://api.telegram.org/bot#{token}/sendMessage") do |req|
-      req.headers['Content-Type'] = 'application/json'
-      req.body = {
-        chat_id: admin_chat_id,
-        text: message,
-        parse_mode: 'html'
-      }.to_json
-    end
+  def username
+    @username ||= request(:get, 'getMe')&.fetch('username', nil)
+  end
 
-    # Проверка ответа от Telegram API
-    if response.status != 200
-      Utils.log "Error sending message: #{response.body}"
-    else
-      Utils.log 'Message sent successfully!'
+  def receive_messages
+    last_id = @state_manager.read('update_id')
+    loop do
+      params = { limit: UPDATE_LIMIT, allowed_updates: JSON.generate(['message']) }
+      params[:offset] = last_id + 1 if last_id
+      updates = request(:get, 'getUpdates', params: params)
+      return unless updates.is_a?(Array)
+
+      previous_id = last_id
+      updates.each do |update|
+        update_id = update.fetch('update_id')
+        next if last_id && update_id <= last_id
+        return false if yield(update['message']) == false
+
+        @state_manager.write('update_id', update_id)
+        last_id = update_id
+      end
+      return if updates.size < UPDATE_LIMIT || last_id == previous_id
     end
   end
 
-  def receive_message
-    Utils.log 'receive message'
-    response = Faraday.get("https://api.telegram.org/bot#{@token}/getupdates")
-    return Utils.log 'not messages' if response.nil?
+  private
 
-    json = JSON.parse(response.body)
-    return Utils.log 'invalid json' unless json['ok']
+  def request(method, endpoint, params: {}, body: nil)
+    response = Faraday.public_send(method, "https://api.telegram.org/bot#{token}/#{endpoint}") do |req|
+      req.options.open_timeout = 3
+      req.options.timeout = 8
+      req.params.update(params)
+      if body
+        req.headers['Content-Type'] = 'application/json'
+        req.body = JSON.generate(body)
+      end
+    end
 
-    return Utils.log 'not message' if json['result'].nil? || json['result'][-1].nil? || json['result'][-1]['message'].nil?
+    payload = JSON.parse(response.body)
+    return payload['result'] if response.success? && payload.is_a?(Hash) && payload['ok']
 
-    return Utils.log 'invalid chat' unless json['result'][-1]['message']['from']['id'] == @admin_chat_id.to_i
-
-    chat_id = json['result'][-1]['message']['chat']['id']
-    Utils.log "Chat ID: #{chat_id}"
-
-    update_id_now = json['result'][-1]['update_id']
-    Utils.log "Update ID: #{update_id_now}"
-
-    current_data = @state_manager.read('update_id')
-    Utils.log "Current update ID: #{current_data}"
-    Utils.log "New update ID: #{update_id_now}"
-    return Utils.log 'old message' if current_data == update_id_now
-
-    @state_manager.write('update_id', update_id_now)
-    Utils.log "Updated update ID: #{update_id_now}"
-
-    @text_from_message = json['result'][-1]['message']['text']
-    Utils.log "Message text: #{@text_from_message}"
-    @text_from_message
+    Utils.log "Telegram #{endpoint} failed (HTTP #{response.status})"
+    nil
+  rescue Faraday::Error, JSON::ParserError => e
+    Utils.log "Telegram #{endpoint} failed (#{e.class})"
+    nil
   end
 end

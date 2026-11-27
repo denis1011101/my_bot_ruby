@@ -28,6 +28,10 @@ class CommandProcessor
     end
   end
 
+  def timer_command?(message)
+    determine_command(message) == :custom_timer
+  end
+
   private
 
   def word(_message = nil)
