@@ -94,6 +94,30 @@ RSpec.describe FamilyCommands do
     expect(@store.note(chat_id, 42)['group_message_id']).to eq(500)
   end
 
+  it 'saves a note from the owner’s private chat without posting it to the group' do
+    commands.process(message('/note Заметка из группы'))
+    commands.process(message('/note Чужая заметка', target: 77, author_id: 77, type: 'private'))
+    private_note = message('/note Заметка из лички', target: 99, author_id: 99, type: 'private')
+    2.times { commands.process(private_note) }
+    commands.process(message('/notes'))
+
+    expect(@store.notes(chat_id).map { |note| note.values_at('id', 'body') })
+      .to eq([[43, 'Заметка из лички'], [42, 'Заметка из группы']])
+    expect(telegram_bot).to have_received(:publish_message).with(chat_id, '#42 · Заметка из группы', any_args).once
+    expect(telegram_bot).not_to have_received(:publish_message).with(chat_id, '#43 · Заметка из лички', any_args)
+    expect(telegram_bot).to have_received(:publish_message).with(99, '#43 · Заметка из лички', any_args).at_least(:once)
+    expect(telegram_bot).to have_received(:send_message)
+      .with("#43 · Заметка из лички\n#42 · Заметка из группы", chat_id: chat_id, parse_mode: nil)
+  end
+
+  it 'asks for missing private note text in the private chat' do
+    commands.process(message('/note', target: 99, author_id: 99, type: 'private'))
+
+    expect(telegram_bot).to have_received(:send_message)
+      .with('Напишите /note и текст заметки (до 500 символов).', chat_id: 99, parse_mode: nil)
+    expect(@store.notes(chat_id)).to be_empty
+  end
+
   it 'updates a pinned checklist from a private preview and handles duplicate callbacks' do
     commands.process(message("/note Список покупок\n- [ ] Молоко\n- [ ] Хлеб"))
     commands.process(message('/pin 42', target: 99, author_id: 99, type: 'private'))

@@ -6,7 +6,7 @@ require_relative 'family_note_views'
 # Commands and notifications for the configured family chat.
 class FamilyCommands
   COMMANDS = %w[help note notes open delnote remind reminders cancel].freeze
-  PRIVATE_COMMANDS = %w[notes open pin].freeze
+  PRIVATE_COMMANDS = %w[note notes open pin].freeze
   HELP = <<~TEXT.strip.freeze
     /note текст — сохранить заметку
     /notes — показать заметки
@@ -91,10 +91,13 @@ class FamilyCommands
   end
 
   def add_note(body, message)
-    return reply('Напишите /note и текст заметки (до 500 символов).') unless valid_body?(body)
+    chat_id = message.fetch('chat').fetch('id')
+    unless valid_body?(body)
+      return reply('Напишите /note и текст заметки (до 500 символов).', chat_id: chat_id)
+    end
 
-    add_record(message, body)
-    @note_views.open(message['message_id'], @chat_id)
+    id = add_record(message, body)
+    @note_views.open(id, chat_id) if id
   end
 
   def add_reminder(argument, message)
@@ -105,12 +108,13 @@ class FamilyCommands
       return reply("Укажите будущие дату и время и текст до 500 символов.\nПример: /remind завтра 19:00 позвонить")
     end
 
-    add_record(message, body, due_at: due_at.to_i)
-    reply("🔔 ##{message['message_id']} · #{format_time(due_at)}\n#{body}")
+    id = add_record(message, body, due_at: due_at.to_i)
+    reply("🔔 ##{id} · #{format_time(due_at)}\n#{body}") if id
   end
 
   def add_record(message, body, due_at: nil)
-    @store.add(chat_id: @chat_id, id: message.fetch('message_id'), author_id: message.fetch('from').fetch('id'),
+    @store.add(chat_id: @chat_id, source_chat_id: message.fetch('chat').fetch('id'),
+               source_message_id: message.fetch('message_id'), author_id: message.fetch('from').fetch('id'),
                body: body, due_at: due_at)
   end
 

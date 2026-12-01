@@ -8,6 +8,7 @@ class FamilyStore
   LEGACY_COLUMNS = %w[chat_id id author_id body due_at sent_at].freeze
   PIN_COLUMNS = (LEGACY_COLUMNS + %w[group_message_id]).freeze
   COLUMNS = (PIN_COLUMNS + %w[checkboxes checked_lines]).freeze
+  SOURCE_COLUMNS = %w[chat_id id source_chat_id source_message_id].freeze
 
   def initialize(path)
     FileUtils.mkdir_p(File.dirname(path), mode: 0o700)
@@ -43,14 +44,27 @@ class FamilyStore
       unless columns.include?('checked_lines')
         @db.execute('ALTER TABLE family_records ADD COLUMN checked_lines TEXT')
       end
+      create_sources unless @db.table_info('family_record_sources').any?
+      import_existing_sources
     end
   end
 
-  def add(chat_id:, id:, author_id:, body:, due_at: nil)
-    @db.execute(<<~SQL, [chat_id, id, author_id, body, due_at])
-      INSERT INTO family_records (chat_id, id, author_id, body, due_at)
-      VALUES (?, ?, ?, ?, ?) ON CONFLICT (chat_id, id) DO NOTHING
-    SQL
+  def add(chat_id:, source_chat_id:, source_message_id:, author_id:, body:, due_at: nil)
+    @db.transaction(:immediate) do
+      source = [chat_id, source_chat_id, source_message_id]
+      id = @db.get_first_value(<<~SQL, source)
+        SELECT id FROM family_record_sources WHERE chat_id = ? AND source_chat_id = ? AND source_message_id = ?
+      SQL
+      next @db.get_first_value('SELECT id FROM family_records WHERE chat_id = ? AND id = ?', [chat_id, id]) if id
+
+      last_id = @db.get_first_value('SELECT max(id) FROM family_record_sources WHERE chat_id = ?', [chat_id]).to_i
+      id = chat_id == source_chat_id ? [source_message_id, last_id + 1].max : last_id + 1
+      @db.execute('INSERT INTO family_record_sources VALUES (?, ?, ?, ?)', [chat_id, id, source_chat_id, source_message_id])
+      @db.execute(<<~SQL, [chat_id, id, author_id, body, due_at])
+        INSERT INTO family_records (chat_id, id, author_id, body, due_at) VALUES (?, ?, ?, ?, ?)
+      SQL
+      id
+    end
   end
 
   def notes(chat_id)
@@ -115,9 +129,16 @@ class FamilyStore
     SQL
   end
 
-  def restore(records)
+  def snapshot
+    @db.transaction do
+      sources = @db.execute('SELECT chat_id, id, source_chat_id, source_message_id FROM family_record_sources ORDER BY chat_id, id')
+      { 'version' => 4, 'records' => records, 'sources' => sources }
+    end
+  end
+
+  def restore(records, sources: nil)
     @db.transaction(:immediate) do
-      if @db.get_first_value('SELECT 1 FROM family_records LIMIT 1')
+      if @db.get_first_value('SELECT 1 FROM family_record_sources LIMIT 1')
         raise ArgumentError, 'Restore requires an empty database'
       end
 
@@ -129,10 +150,49 @@ class FamilyStore
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         SQL
       end
+      restore_sources(sources)
     end
   end
 
   def close
     @db.close
+  end
+
+  private
+
+  def create_sources
+    # Keep only the IDs after deletion so a replay cannot recreate the record.
+    @db.execute(<<~SQL)
+      CREATE TABLE family_record_sources (
+        chat_id INTEGER NOT NULL,
+        id INTEGER NOT NULL CHECK (id > 0),
+        source_chat_id INTEGER NOT NULL,
+        source_message_id INTEGER NOT NULL CHECK (source_message_id > 0),
+        PRIMARY KEY (chat_id, id),
+        UNIQUE (chat_id, source_chat_id, source_message_id)
+      ) STRICT
+    SQL
+  end
+
+  def restore_sources(sources)
+    return import_existing_sources unless sources
+
+    sources.each do |source|
+      @db.execute('INSERT INTO family_record_sources VALUES (?, ?, ?, ?)', source.values_at(*SOURCE_COLUMNS))
+    end
+    missing = @db.get_first_value(<<~SQL)
+      SELECT 1 FROM family_records LEFT JOIN family_record_sources USING (chat_id, id)
+      WHERE source_message_id IS NULL LIMIT 1
+    SQL
+    raise ArgumentError, 'Missing source IDs for family records' if missing
+  end
+
+  def import_existing_sources
+    @db.execute(<<~SQL)
+      INSERT INTO family_record_sources (chat_id, id, source_chat_id, source_message_id)
+      SELECT records.chat_id, records.id, records.chat_id, records.id
+      FROM family_records AS records LEFT JOIN family_record_sources AS sources USING (chat_id, id)
+      WHERE sources.id IS NULL
+    SQL
   end
 end
