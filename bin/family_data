@@ -6,6 +6,12 @@ require 'tempfile'
 require_relative '../config'
 require_relative '../lib/services/family_store'
 
+def rows_match?(rows, columns)
+  rows.is_a?(Array) && rows.all? do |row|
+    row.is_a?(Hash) && row.size == columns.size && columns.all? { |column| row.key?(column) }
+  end
+end
+
 operation, path = ARGV
 unless ARGV.size == 2 && %w[export restore].include?(operation)
   abort 'Usage: bundle exec ruby bin/family_data (export|restore) PATH'
@@ -23,7 +29,7 @@ begin
 
     store = FamilyStore.new(FAMILY_DB_PATH)
     Tempfile.create('.family-export', File.dirname(path)) do |temp|
-      temp.write(Psych.dump({ 'version' => 3, 'records' => store.records }))
+      temp.write(Psych.dump(store.snapshot))
       temp.flush
       temp.fsync
       temp.close
@@ -31,15 +37,18 @@ begin
     end
   when 'restore'
     snapshot = Psych.safe_load_file(path)
-    versions = { 1 => FamilyStore::LEGACY_COLUMNS, 2 => FamilyStore::PIN_COLUMNS, 3 => FamilyStore::COLUMNS }
-    columns = versions[snapshot['version']] if snapshot.is_a?(Hash)
+    versions = { 1 => FamilyStore::LEGACY_COLUMNS, 2 => FamilyStore::PIN_COLUMNS,
+                 3 => FamilyStore::COLUMNS, 4 => FamilyStore::COLUMNS }
+    version = snapshot['version'] if snapshot.is_a?(Hash)
+    columns = versions[version]
     records = snapshot['records'] if columns
-    unless records.is_a?(Array) && records.all? { |record| record.is_a?(Hash) && record.keys.sort == columns.sort }
+    sources = snapshot['sources'] if version == 4
+    unless columns && rows_match?(records, columns) && (version != 4 || rows_match?(sources, FamilyStore::SOURCE_COLUMNS))
       abort 'Invalid family backup'
     end
 
     store = FamilyStore.new(FAMILY_DB_PATH)
-    store.restore(records)
+    store.restore(records, sources: sources)
   end
 rescue ArgumentError, SystemCallError, Psych::Exception, SQLite3::Exception => e
   abort "Family backup #{operation} failed: #{e.message}"
