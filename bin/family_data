@@ -23,7 +23,7 @@ begin
 
     store = FamilyStore.new(FAMILY_DB_PATH)
     Tempfile.create('.family-export', File.dirname(path)) do |temp|
-      temp.write(Psych.dump({ 'version' => 1, 'records' => store.records }))
+      temp.write(Psych.dump({ 'version' => 3, 'records' => store.records }))
       temp.flush
       temp.fsync
       temp.close
@@ -31,8 +31,10 @@ begin
     end
   when 'restore'
     snapshot = Psych.safe_load_file(path)
-    records = snapshot['records'] if snapshot.is_a?(Hash) && snapshot['version'] == 1
-    unless records.is_a?(Array) && records.all? { |record| record.is_a?(Hash) && record.keys.sort == FamilyStore::COLUMNS.sort }
+    versions = { 1 => FamilyStore::LEGACY_COLUMNS, 2 => FamilyStore::PIN_COLUMNS, 3 => FamilyStore::COLUMNS }
+    columns = versions[snapshot['version']] if snapshot.is_a?(Hash)
+    records = snapshot['records'] if columns
+    unless records.is_a?(Array) && records.all? { |record| record.is_a?(Hash) && record.keys.sort == columns.sort }
       abort 'Invalid family backup'
     end
 

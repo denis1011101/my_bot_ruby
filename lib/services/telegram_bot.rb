@@ -26,28 +26,54 @@ class TelegramBot
     !request(:post, 'sendMessage', body: body).nil?
   end
 
+  def publish_message(chat_id, text, buttons)
+    request(:post, 'sendMessage', body: { chat_id: chat_id, text: text, reply_markup: { inline_keyboard: buttons } })
+      &.fetch('message_id', nil)
+  end
+
+  def edit_message(chat_id, message_id, text, buttons)
+    request(:post, 'editMessageText', body: { chat_id: chat_id, message_id: message_id, text: text,
+                                              reply_markup: { inline_keyboard: buttons } })
+  end
+
+  def pin_message(chat_id, message_id)
+    request(:post, 'pinChatMessage', body: { chat_id: chat_id, message_id: message_id, disable_notification: true })
+  end
+
+  def unpin_message(chat_id, message_id)
+    request(:post, 'unpinChatMessage', body: { chat_id: chat_id, message_id: message_id })
+  end
+
+  def answer_callback(id, text = nil)
+    body = { callback_query_id: id }
+    body[:text] = text if text
+    request(:post, 'answerCallbackQuery', body: body)
+  end
+
   def username
     @username ||= request(:get, 'getMe')&.fetch('username', nil)
   end
 
-  def receive_messages
+  def receive_messages(timeout: 0)
     last_id = @state_manager.read('update_id')
     loop do
-      params = { limit: UPDATE_LIMIT, allowed_updates: JSON.generate(['message']) }
+      params = { limit: UPDATE_LIMIT, timeout: timeout, allowed_updates: JSON.generate(%w[message callback_query]) }
       params[:offset] = last_id + 1 if last_id
       updates = request(:get, 'getUpdates', params: params)
-      return unless updates.is_a?(Array)
+      return false unless updates.is_a?(Array)
 
       previous_id = last_id
       updates.each do |update|
         update_id = update.fetch('update_id')
         next if last_id && update_id <= last_id
-        return false if yield(update['message']) == false
+        return false if yield(update['message'], update['callback_query']) == false
 
         @state_manager.write('update_id', update_id)
         last_id = update_id
       end
-      return if updates.size < UPDATE_LIMIT || last_id == previous_id
+      return true if updates.size < UPDATE_LIMIT || last_id == previous_id
+
+      timeout = 0
     end
   end
 
@@ -56,7 +82,7 @@ class TelegramBot
   def request(method, endpoint, params: {}, body: nil)
     response = Faraday.public_send(method, "https://api.telegram.org/bot#{token}/#{endpoint}") do |req|
       req.options.open_timeout = 3
-      req.options.timeout = 8
+      req.options.timeout = 8 + params.fetch(:timeout, 0)
       req.params.update(params)
       if body
         req.headers['Content-Type'] = 'application/json'
@@ -66,6 +92,12 @@ class TelegramBot
 
     payload = JSON.parse(response.body)
     return payload['result'] if response.success? && payload.is_a?(Hash) && payload['ok']
+    if response.status == 400 && payload.is_a?(Hash)
+      description = payload['description'].to_s
+      return :missing if endpoint == 'pinChatMessage' && description.include?('message to pin not found')
+      return :missing if endpoint == 'editMessageText' && description.include?('message to edit not found')
+      return true if endpoint == 'editMessageText' && description.include?('message is not modified')
+    end
 
     Utils.log "Telegram #{endpoint} failed (HTTP #{response.status})"
     nil

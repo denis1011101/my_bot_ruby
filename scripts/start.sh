@@ -7,4 +7,4 @@ if [ -f .env ]; then
   set -a; source .env; set +a
 fi
 
-bundle exec ruby bot.rb
+exec bin/systemd_exec ruby bot.rb "$@"

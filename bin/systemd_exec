@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd -- "$(dirname "${BASH_SOURCE[0]}")/.."
+ruby_name="ruby-$(sed 's/^ruby-//' .ruby-version)"
+
+for prefix in /usr/share/rvm /usr/local/rvm "${HOME:-/nonexistent}/.rvm"; do
+  if [[ -x "$prefix/rubies/$ruby_name/bin/ruby" ]]; then
+    export GEM_HOME="$prefix/gems/$ruby_name"
+    export GEM_PATH="$GEM_HOME:$prefix/gems/$ruby_name@global"
+    export PATH="$GEM_HOME/bin:$prefix/gems/$ruby_name@global/bin:$prefix/rubies/$ruby_name/bin:$PATH"
+    break
+  fi
+done
+
+exec bundle exec "$@"

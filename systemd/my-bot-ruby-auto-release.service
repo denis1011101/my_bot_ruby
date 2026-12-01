@@ -1,0 +1,13 @@
+[Unit]
+Description=Update my_bot_ruby after successful GitHub CI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+Environment=BUNDLE_WITHOUT=development:test
+Environment=RELEASE_CHECKOUT=/root/apps/my_bot_ruby RELEASE_BRANCH=main
+EnvironmentFile=-/etc/my_bot_ruby.release.env
+ExecStart=/usr/local/libexec/my-bot-ruby-auto-release ${RELEASE_CHECKOUT} ${RELEASE_BRANCH}

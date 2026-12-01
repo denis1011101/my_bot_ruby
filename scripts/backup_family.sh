@@ -3,6 +3,10 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+mkdir -p tmp
+exec {backup_lock}>>tmp/family_backup.lock
+flock "$backup_lock"
+
 if [ -f .env ]; then
   set -a
   source .env

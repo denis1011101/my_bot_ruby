@@ -25,16 +25,22 @@ abort 'FAMILY_CHAT_ID must be a negative Telegram group ID' if family_chat_id &&
 family_store = FamilyStore.new(FAMILY_DB_PATH) if family_chat_id
 family_commands = FamilyCommands.new(family_store, telegram_bot, family_chat_id)
 
-def listener(birthday_checker, reminder_checker, telegram_bot, command_processor, family_commands)
-  birthday_checker.check_birthdays
-  reminder_checker.check_reminders
+def listen(telegram_bot, command_processor, family_commands, timeout:)
   timers = []
-  telegram_bot.receive_messages do |message|
+  success = telegram_bot.receive_messages(timeout: timeout) do |message, callback|
+    if callback
+      family_commands.handle_callback(callback)
+      next true
+    end
+
     next unless message&.dig('text').is_a?(String) && message.dig('from', 'id')
     next if message.dig('from', 'is_bot') || message['sender_chat']
 
+    handled = family_commands.process(message)
+    next handled unless handled.nil?
+
     chat = message.fetch('chat')
-    next family_commands.process(message) unless chat['type'] == 'private'
+    next unless chat['type'] == 'private'
 
     owner_id = telegram_bot.admin_chat_id.to_i
     next unless chat['id'] == owner_id && message['from']['id'] == owner_id
@@ -47,8 +53,7 @@ def listener(birthday_checker, reminder_checker, telegram_bot, command_processor
     end
     true
   end
-  family_commands.deliver_due
-  timers
+  [success, timers]
 end
 
 def start_send_telegram_message(telegram_bot, message_formatter, yaml_manager)
@@ -74,16 +79,35 @@ def valid_send_time?
 end
 
 timers = []
+continuous = ARGV.include?('--poll')
 begin
   FileUtils.mkdir_p('tmp')
   File.open('tmp/telegram_poll.lock', File::CREAT | File::RDWR, 0o600) do |lock|
-    if lock.flock(File::LOCK_EX | File::LOCK_NB)
-      timers = listener(birthday_checker, reminder_checker, telegram_bot, command_processor, family_commands)
-      start_send_telegram_message(telegram_bot, message_formatter, yaml_manager)
+    acquired = lock.flock(File::LOCK_EX | File::LOCK_NB)
+    abort 'Another instance is already polling Telegram' if continuous && !acquired
+    if acquired
+      previous_minute = nil
+      loop do
+        minute = Time.now.to_i / 60
+        if minute != previous_minute
+          birthday_checker.check_birthdays
+          reminder_checker.check_reminders
+          family_commands.sync_notes
+          start_send_telegram_message(telegram_bot, message_formatter, yaml_manager)
+        end
+
+        success, timer_commands = listen(telegram_bot, command_processor, family_commands, timeout: continuous ? 10 : 0)
+        timers = timer_commands.map { |text| Thread.new { command_processor.process_command(text) } }
+        family_commands.deliver_due if minute != previous_minute
+        break unless continuous
+
+        previous_minute = minute
+        sleep(2) unless success
+      end
     end
   end
 ensure
   family_store&.close
 end
 
-timers.map { |text| Thread.new { command_processor.process_command(text) } }.each(&:value)
+timers.each(&:value)
