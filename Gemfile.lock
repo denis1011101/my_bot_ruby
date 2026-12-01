@@ -96,6 +96,7 @@ GEM
       rbs (>= 3, < 5)
     ruby-progressbar (1.13.0)
     securerandom (0.3.1)
+    sqlite3 (2.10.2-x86_64-linux-gnu)
     steep (1.7.1)
       activesupport (>= 5.1)
       concurrent-ruby (>= 1.1.10)
@@ -136,6 +137,7 @@ DEPENDENCIES
   rspec
   rubocop
   ruby-lsp
+  sqlite3 (~> 2.10)
   steep
   stringio (>= 3.1.2)
   timecop

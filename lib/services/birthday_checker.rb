@@ -43,6 +43,8 @@ class BirthdayChecker
 
   def check_birthdays
     return unless notification_time?
+
+    birthdays = parse_birthdays
     return Utils.log 'no birthday' if birthdays.empty?
 
     birthdays.each do |birthday|
@@ -54,10 +56,6 @@ class BirthdayChecker
 
   def notification_time?
     NOTIFICATION_TIMES.include?(Time.now.strftime('%H:%M'))
-  end
-
-  def birthdays
-    @birthdays ||= parse_birthdays
   end
 
   def parse_birthdays

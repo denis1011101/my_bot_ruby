@@ -6,6 +6,7 @@ gem 'faraday'
 gem 'json'
 gem 'nokogiri', '~> 1.18'
 gem 'psych'
+gem 'sqlite3', '~> 2.10'
 gem 'stringio', '>= 3.1.2'
 
 group :development, :test do

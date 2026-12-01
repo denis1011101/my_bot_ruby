@@ -6,3 +6,4 @@ common_list.yml
 .env
 /logs/
 /tmp/
+/data/family.sqlite3*

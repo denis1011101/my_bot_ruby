@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+fail() {
+  printf 'auto-release: %s\n' "$*" >&2
+  exit 1
+}
+
+check_only=false
+if [[ ${1:-} == --check ]]; then
+  check_only=true
+  shift
+fi
+[[ $# == 2 ]] || fail 'usage: auto_release [--check] CHECKOUT BRANCH'
+
+cd -- "$1"
+branch=$(git check-ref-format --branch "$2")
+export GIT_TERMINAL_PROMPT=0
+
+git_dir=$(git rev-parse --absolute-git-dir)
+exec {release_lock}>>"$git_dir/auto-release.lock"
+flock -n "$release_lock" || exit 0
+
+notice_dir="$git_dir/auto-release-notices"
+repository='denis1011101/my_bot_ruby'
+telegram_token=${TELEGRAM_BOT_TOKEN:-}
+telegram_chat=${TELEGRAM_CHAT_ID:-}
+bot_service=${RELEASE_BOT_SERVICE:-}
+resume_bot=false
+staging=''
+
+cleanup() {
+  local status=$?
+  if [[ "$resume_bot" == true ]]; then
+    systemctl start "$bot_service" || status=1
+  fi
+  if [[ -n "$staging" ]]; then
+    rm -rf -- "$staging"
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+require_clean_checkout() {
+  local changes
+  # The private data submodule follows its own upstream and is synced separately.
+  changes=$(git status --porcelain --ignore-submodules=all) || fail 'could not inspect the working tree'
+  [[ -z "$changes" ]] || fail 'working tree has local changes'
+  git diff --cached --quiet --ignore-submodules=none || fail 'git index has staged changes'
+}
+
+prepare_notice() {
+  local draft subject
+  [[ -n "$telegram_token" && -n "$telegram_chat" ]] || return 0
+
+  subject=$(git show -s --format=%s "$target" |
+    python3 -c 'import sys; print(sys.stdin.buffer.read().decode("utf-8", errors="replace")[:300], end="")')
+  mkdir -p -m 0700 "$notice_dir"
+  draft=$(mktemp "$notice_dir/.draft.XXXXXXXX")
+  printf 'my_bot_ruby обновлён\n%s · %s → %s\n%s\n\nhttps://github.com/%s/compare/%s...%s\n' \
+    "$branch" "${current:0:8}" "${target:0:8}" "$subject" "$repository" "$current" "$target" > "$draft"
+  mv -- "$draft" "$notice_dir/pending-$target"
+}
+
+finalize_notices() {
+  local deployed=$1 pending
+  for pending in "$notice_dir"/pending-*; do
+    [[ -f "$pending" ]] || continue
+    if [[ "${pending##*/}" == "pending-$deployed" ]]; then
+      mv -- "$pending" "$notice_dir/ready-$deployed"
+    else
+      rm -- "$pending"
+    fi
+  done
+}
+
+send_notices() {
+  local notice response
+  [[ -n "$telegram_token" && -n "$telegram_chat" ]] || return 0
+
+  for notice in "$notice_dir"/ready-*; do
+    [[ -f "$notice" ]] || continue
+    if [[ ! "$telegram_token" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; then
+      printf 'auto-release: invalid Telegram token format; notification retained\n' >&2
+      return 1
+    fi
+
+    if ! response=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$telegram_token" |
+      curl --disable --silent --fail --max-time 10 --config - \
+        --data-urlencode "chat_id=$telegram_chat" --data-urlencode "text@$notice" \
+        --data-urlencode 'link_preview_options={"is_disabled":true}') ||
+      ! python3 -c 'import json, sys; sys.exit(json.load(sys.stdin).get("ok") is not True)' <<<"$response" 2>/dev/null; then
+      printf 'auto-release: Telegram notification failed; will retry on the next run\n' >&2
+      return 1
+    fi
+
+    rm -- "$notice" || return 1
+    printf 'auto-release: Telegram notified for %s\n' "${notice##*/ready-}"
+  done
+}
+
+ci_status() {
+  local response configuration=''
+  if [[ -n ${RELEASE_GITHUB_TOKEN:-} ]]; then
+    [[ "$RELEASE_GITHUB_TOKEN" =~ ^[A-Za-z0-9_]+$ ]] || fail 'invalid GitHub token format'
+    printf -v configuration 'header = "Authorization: Bearer %s"' "$RELEASE_GITHUB_TOKEN"
+  fi
+
+  response=$(curl --disable --silent --show-error --fail --max-time 15 --config - --get \
+    "https://api.github.com/repos/$repository/actions/workflows/CI.yml/runs" \
+    --header 'Accept: application/vnd.github+json' \
+    --data-urlencode "branch=$branch" --data-urlencode "head_sha=$target" \
+    --data-urlencode 'event=push' --data-urlencode 'per_page=1' <<<"$configuration") || fail 'GitHub CI check failed'
+
+  python3 -c '
+import json
+import sys
+
+runs = json.load(sys.stdin)["workflow_runs"]
+run = runs[0] if runs else {}
+if (run.get("head_sha"), run.get("head_branch"), run.get("event")) == (*sys.argv[1:], "push"):
+    print(run.get("conclusion") or run["status"])
+else:
+    print("missing")
+' "$target" "$branch" <<<"$response"
+}
+
+switch_checkout() (
+  mkdir -p tmp || fail 'could not create the lock directory'
+  exec {poll_lock}>>tmp/telegram_poll.lock || fail 'could not open the bot lock'
+  flock -n "$poll_lock" || exit 75
+  exec {backup_lock}>>tmp/family_backup.lock || fail 'could not open the backup lock'
+  flock -n "$backup_lock" || exit 75
+  require_clean_checkout
+  [[ "$(git rev-parse HEAD)" == "$1" ]] || fail 'working tree changed during preparation'
+  git checkout --detach --no-overwrite-ignore --no-recurse-submodules "$2"
+)
+
+require_clean_checkout
+current=$(git rev-parse HEAD)
+notifications_available=true
+if [[ "$check_only" == false ]]; then
+  finalize_notices "$current"
+  send_notices || notifications_available=false
+fi
+
+timeout 45 git fetch --no-tags --no-recurse-submodules origin "refs/heads/$branch"
+target=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+if git merge-base --is-ancestor "$target" "$current"; then
+  printf 'auto-release: %s is already deployed or superseded by the current checkout\n' "${target:0:12}"
+  exit 0
+fi
+git merge-base --is-ancestor "$current" "$target" || fail "cannot fast-forward from $current to $target"
+
+status=$(ci_status)
+if [[ "$status" != success ]]; then
+  printf 'auto-release: waiting for CI on %s (%s)\n' "${target:0:12}" "$status"
+  exit 0
+fi
+
+staging=$(mktemp -d)
+git archive "$target" .ruby-version Gemfile Gemfile.lock bin/systemd_exec bot.rb | tar -x -C "$staging"
+BUNDLE_FROZEN=true "$staging/bin/systemd_exec" ruby -e 'require "faraday"; require "sqlite3"'
+BUNDLE_FROZEN=true "$staging/bin/systemd_exec" ruby -c bot.rb
+if [[ "$check_only" == true ]]; then
+  printf 'auto-release: %s passed CI and its dependencies are available\n' "${target:0:12}"
+  exit 0
+fi
+
+if [[ -n "$bot_service" ]]; then
+  [[ "$(systemctl show -p LoadState --value "$bot_service")" == loaded ]] || fail "service $bot_service is not loaded"
+  if systemctl is-active --quiet "$bot_service"; then
+    resume_bot=true
+    systemctl stop "$bot_service"
+  fi
+fi
+
+prepare_notice
+switch_status=0
+switch_checkout "$current" "$target" || switch_status=$?
+if [[ "$switch_status" == 75 ]]; then
+  printf 'auto-release: waiting for an active bot run or backup\n'
+  exit 0
+fi
+[[ "$switch_status" == 0 ]] || fail 'could not switch to the new revision'
+
+if [[ "$resume_bot" == true ]]; then
+  if ! systemctl start "$bot_service" || ! systemctl is-active --quiet "$bot_service"; then
+    systemctl stop "$bot_service"
+    switch_checkout "$target" "$current" || fail 'could not restore the previous revision after startup failure'
+    fail "could not restart $bot_service on the new revision; restored the previous revision"
+  fi
+  resume_bot=false
+fi
+
+finalize_notices "$target"
+printf 'auto-release: deployed %s from %s\n' "$target" "$branch"
+if [[ "$notifications_available" == true ]]; then
+  send_notices || true
+fi

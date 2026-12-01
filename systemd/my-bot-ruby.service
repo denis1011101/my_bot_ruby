@@ -1,0 +1,17 @@
+[Unit]
+Description=my_bot_ruby Telegram polling
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=root
+UMask=0077
+WorkingDirectory=/root/apps/my_bot_ruby
+Environment=BUNDLE_WITHOUT=development:test
+ExecStart=/root/apps/my_bot_ruby/scripts/start.sh --poll
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
