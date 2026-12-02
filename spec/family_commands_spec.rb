@@ -199,6 +199,16 @@ RSpec.describe FamilyCommands do
     expect(telegram_bot).to have_received(:delete_message).with(chat_id, 500)
   end
 
+  it 'preserves an unchecked item on edit even if the copied source text still has an x' do
+    commands.process(private_message("/note Покупки\n- [x] Молоко"))
+    commands.handle_callback(callback("toggle:#{chat_id}:1:1:0", target: 99, author_id: 99, type: 'private'))
+    commands.process(private_message("/editnote 1 К чаю\n- [x] Хлеб\n- [x] Молоко"))
+
+    expect(@store.note(chat_id, 1)['checked_lines']).to eq('1')
+    expect(telegram_bot).to have_received(:publish_message)
+      .with(99, "#1 · К чаю\n✅ Хлеб\n⬜ Молоко", any_args)
+  end
+
   it 'keeps a note until a group message that Telegram cannot delete is cleared' do
     commands.process(message('/note Список'))
     allow(telegram_bot).to receive(:delete_message).with(chat_id, 500).and_return(nil)

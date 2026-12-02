@@ -5,6 +5,7 @@ require 'psych'
 require 'tempfile'
 require_relative '../config'
 require_relative '../lib/services/family_store'
+require_relative '../lib/services/family_yaml_block'
 
 def rows_match?(rows, columns)
   rows.is_a?(Array) && rows.all? do |row|
@@ -12,9 +13,19 @@ def rows_match?(rows, columns)
   end
 end
 
+def write_snapshot(path, content)
+  Tempfile.create('.family-export', File.dirname(path)) do |temp|
+    temp.write(content)
+    temp.flush
+    temp.fsync
+    temp.close
+    File.rename(temp.path, path)
+  end
+end
+
 operation, path = ARGV
-unless ARGV.size == 2 && %w[export restore].include?(operation)
-  abort 'Usage: bundle exec ruby bin/family_data (export|restore) PATH'
+unless ARGV.size == 2 && %w[export export-common restore].include?(operation)
+  abort 'Usage: bundle exec ruby bin/family_data (export|export-common|restore) PATH'
 end
 
 path = File.expand_path(path)
@@ -24,19 +35,21 @@ end
 
 begin
   case operation
-  when 'export'
+  when 'export', 'export-common'
     abort "Database not found: #{FAMILY_DB_PATH}" unless File.file?(FAMILY_DB_PATH)
 
     store = FamilyStore.new(FAMILY_DB_PATH)
-    Tempfile.create('.family-export', File.dirname(path)) do |temp|
-      temp.write(Psych.dump(store.snapshot))
-      temp.flush
-      temp.fsync
-      temp.close
-      File.rename(temp.path, path)
+    snapshot = store.snapshot
+    if operation == 'export-common'
+      original = File.read(path, encoding: 'UTF-8')
+      updated = FamilyYamlBlock.update(original, snapshot)
+      write_snapshot(path, updated) unless original == updated
+    else
+      write_snapshot(path, Psych.dump(snapshot))
     end
   when 'restore'
-    snapshot = Psych.safe_load_file(path)
+    snapshot = Psych.safe_load_file(path, permitted_classes: [Symbol])
+    snapshot = snapshot['family'] if snapshot.is_a?(Hash) && snapshot.key?('family')
     versions = { 1 => FamilyStore::LEGACY_COLUMNS, 2 => FamilyStore::PIN_COLUMNS,
                  3 => FamilyStore::CHECKBOX_COLUMNS, 4 => FamilyStore::CHECKBOX_COLUMNS, 5 => FamilyStore::COLUMNS }
     version = snapshot['version'] if snapshot.is_a?(Hash)
@@ -52,7 +65,7 @@ begin
     store.restore(records, sources: sources)
   end
 rescue ArgumentError, SystemCallError, Psych::Exception, SQLite3::Exception => e
-  abort "Family backup #{operation} failed: #{e.message}"
+  abort "Family backup #{operation} failed: #{e.is_a?(Psych::Exception) ? 'invalid YAML' : e.message}"
 ensure
   store&.close
 end
