@@ -132,7 +132,8 @@ class FamilyNoteViews
     explicit = marked_lines({ 'body' => body })
     items.filter_map do |index, label|
       previously_checked = by_label[label].shift
-      index if previously_checked || explicit.include?(index)
+      checked = previously_checked.nil? ? explicit.include?(index) : previously_checked
+      index if checked
     end
   end
 
