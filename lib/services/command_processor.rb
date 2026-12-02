@@ -12,10 +12,11 @@ class CommandProcessor
     custom_timer: %w[timer t]
   }.freeze
 
-  def initialize(yaml_manager, telegram_bot, message_formatter)
+  def initialize(yaml_manager, telegram_bot, message_formatter, family_help: nil)
     @yaml_manager = yaml_manager
     @telegram_bot = telegram_bot
     @message_formatter = message_formatter
+    @family_help = family_help
   end
 
   def process_command(message)
@@ -43,6 +44,8 @@ class CommandProcessor
   end
 
   def determine_command(message)
+    return :help if message.strip.casecmp?('/help')
+
     COMMANDS.each do |method, commands|
       return method if commands.any? { |command| message.start_with?(command) }
     end
@@ -77,7 +80,9 @@ class CommandProcessor
       "#{key}: <code>#{value.join('</code>, <code>')}</code>"
     end.join("\n")
 
-    @telegram_bot.send_message("Available commands:\n#{formatted_commands}")
+    text = "Личные команды:\n#{formatted_commands}"
+    text += "\n\n<b>Семейный чат</b>\n#{@family_help}" if @family_help
+    @telegram_bot.send_message(text)
   end
 
   DEFAULT_TIMER_SECONDS = 180

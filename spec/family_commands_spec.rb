@@ -8,7 +8,8 @@ RSpec.describe FamilyCommands do
   let(:chat_id) { -10012345 }
   let(:telegram_bot) do
     instance_double(TelegramBot, admin_chat_id: '99', username: 'FamilyBot', send_message: true, publish_message: 500,
-                                 edit_message: true, pin_message: true, unpin_message: true, answer_callback: true)
+                                 edit_message: true, pin_message: true, unpin_message: true, delete_message: true,
+                                 answer_callback: true)
   end
   let(:sent_at) { Time.local(2026, 11, 27, 15) }
   let(:commands) { described_class.new(@store, telegram_bot, chat_id) }
@@ -32,6 +33,10 @@ RSpec.describe FamilyCommands do
   def callback(data, target: chat_id, author_id: 10, type: 'supergroup', message_id: 500)
     { 'id' => 'click', 'data' => data, 'message' => message('', id: message_id, target: target, type: type),
       'from' => { 'id' => author_id } }
+  end
+
+  def private_message(text, id: 42)
+    message(text, id: id, target: 99, author_id: 99, type: 'private')
   end
 
   it 'stores a group member’s note once and ignores other chats and bot mentions' do
@@ -136,7 +141,7 @@ RSpec.describe FamilyCommands do
     commands.handle_callback(callback("toggle:#{chat_id}:42:1:0"))
     expect(@store.note(chat_id, 42)['checked_lines']).to eq('')
     commands.process(message('/delnote 42'))
-    expect(telegram_bot).to have_received(:unpin_message).with(chat_id, 500)
+    expect(telegram_bot).to have_received(:delete_message).with(chat_id, 500)
   end
 
   it 'retries an update to a pinned note after a temporary Telegram failure' do
@@ -172,5 +177,63 @@ RSpec.describe FamilyCommands do
     expect(@store.note(chat_id, 42).values_at('checkboxes', 'checked_lines')).to eq([1, '1'])
     expect(telegram_bot).to have_received(:edit_message)
       .with(chat_id, 500, "#42 · Покупки\n✅ Молоко\n⬜ Хлеб", any_args).twice
+  end
+
+  it 'edits, unpins, and deletes a published note from the private chat' do
+    commands.process(private_message("/note Покупки\n- [x] Молоко\n- [ ] Хлеб"))
+    commands.process(private_message('/pin 1'))
+    commands.process(private_message("/editnote 1 Покупки\nХлеб\nМолоко"))
+
+    expect(@store.note(chat_id, 1).values_at('checked_lines', 'revision')).to eq(['2', 1])
+    expect(telegram_bot).to have_received(:edit_message)
+      .with(chat_id, 500, "#1 · Покупки\n⬜ Хлеб\n✅ Молоко", any_args)
+    commands.handle_callback(callback("toggle:#{chat_id}:1:1:1"))
+    expect(@store.note(chat_id, 1)['checked_lines']).to eq('2')
+
+    commands.process(private_message('/unpin 1'))
+    expect(telegram_bot).to have_received(:unpin_message).with(chat_id, 500)
+    expect(@store.note(chat_id, 1)['group_message_id']).to eq(500)
+
+    commands.process(private_message('/delnote 1'))
+    expect(@store.note(chat_id, 1)).to be_nil
+    expect(telegram_bot).to have_received(:delete_message).with(chat_id, 500)
+  end
+
+  it 'keeps a note until a group message that Telegram cannot delete is cleared' do
+    commands.process(message('/note Список'))
+    allow(telegram_bot).to receive(:delete_message).with(chat_id, 500).and_return(nil)
+    allow(telegram_bot).to receive(:edit_message).with(chat_id, 500, 'Заметка #42 удалена.', []).and_return(nil, true)
+
+    commands.process(private_message('/delnote 42'))
+    expect(@store.note(chat_id, 42)).not_to be_nil
+    commands.process(private_message('/delnote 42'))
+
+    expect(@store.note(chat_id, 42)).to be_nil
+    expect(telegram_bot).to have_received(:unpin_message).with(chat_id, 500).twice
+  end
+
+  it 'creates, reschedules and cancels group reminders privately, then delivers at the chosen minute' do
+    commands.process(private_message('/remind 28.11.2026 9:05 Позвонить'))
+    commands.process(private_message('/remind 29.11.2026 8:16 Отменить', id: 43))
+    commands.process(private_message('/cancel 2'))
+    commands.process(private_message('/editreminder 1 29.11.2026 8:15'))
+    commands.process(private_message('/reminders'))
+    expect(telegram_bot).to have_received(:send_message)
+      .with('#1 · 29.11.2026 в 08:15 · Позвонить', chat_id: 99, parse_mode: nil)
+    commands.process(private_message('/editreminder 1 29.11.2026 8:15 Позвонить бабушке'))
+
+    due_at = Time.local(2026, 11, 29, 8, 15)
+    commands.deliver_due(due_at - 1)
+    expect(telegram_bot).not_to have_received(:send_message).with(anything, chat_id: chat_id, parse_mode: nil)
+    commands.deliver_due(due_at)
+    commands.deliver_due(due_at + 60)
+
+    expect(telegram_bot).to have_received(:send_message)
+      .with('🔔 Напоминание: Позвонить бабушке', chat_id: chat_id, parse_mode: nil).once
+    expect(@store.reminders(chat_id)).to be_empty
+  end
+
+  it 'lists the available management commands in the private help' do
+    expect(commands.private_help).to include('/editnote', '/unpin', '/delnote', '/remind', '/editreminder', '/cancel')
   end
 end

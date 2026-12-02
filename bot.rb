@@ -16,7 +16,6 @@ require_relative 'config'
 yaml_manager = YamlManager.new(FILE)
 message_formatter = MessageFormatter.new
 telegram_bot = TelegramBot.new(TOKEN, ADMIN_CHAT_ID, FILE)
-command_processor = CommandProcessor.new(yaml_manager, telegram_bot, message_formatter)
 birthday_checker = BirthdayChecker.new(yaml_manager, telegram_bot)
 reminder_checker = ReminderChecker.new(yaml_manager, telegram_bot)
 
@@ -24,6 +23,7 @@ family_chat_id = Integer(FAMILY_CHAT_ID, 10) unless FAMILY_CHAT_ID.to_s.empty?
 abort 'FAMILY_CHAT_ID must be a negative Telegram group ID' if family_chat_id && !family_chat_id.negative?
 family_store = FamilyStore.new(FAMILY_DB_PATH) if family_chat_id
 family_commands = FamilyCommands.new(family_store, telegram_bot, family_chat_id)
+command_processor = CommandProcessor.new(yaml_manager, telegram_bot, message_formatter, family_help: family_commands.private_help)
 
 def listen(telegram_bot, command_processor, family_commands, timeout:)
   timers = []
@@ -87,6 +87,7 @@ begin
     abort 'Another instance is already polling Telegram' if continuous && !acquired
     if acquired
       previous_minute = nil
+      last_family_check = nil
       loop do
         minute = Time.now.to_i / 60
         if minute != previous_minute
@@ -96,9 +97,14 @@ begin
           start_send_telegram_message(telegram_bot, message_formatter, yaml_manager)
         end
 
-        success, timer_commands = listen(telegram_bot, command_processor, family_commands, timeout: continuous ? 10 : 0)
+        timeout = continuous ? [10, 60 - Time.now.sec].min : 0
+        success, timer_commands = listen(telegram_bot, command_processor, family_commands, timeout: timeout)
         timers = timer_commands.map { |text| Thread.new { command_processor.process_command(text) } }
-        family_commands.deliver_due if minute != previous_minute
+        now = Time.now
+        if now.to_i / 60 != last_family_check
+          family_commands.deliver_due(now)
+          last_family_check = now.to_i / 60
+        end
         break unless continuous
 
         previous_minute = minute

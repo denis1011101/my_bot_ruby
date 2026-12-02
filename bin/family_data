@@ -38,12 +38,13 @@ begin
   when 'restore'
     snapshot = Psych.safe_load_file(path)
     versions = { 1 => FamilyStore::LEGACY_COLUMNS, 2 => FamilyStore::PIN_COLUMNS,
-                 3 => FamilyStore::COLUMNS, 4 => FamilyStore::COLUMNS }
+                 3 => FamilyStore::CHECKBOX_COLUMNS, 4 => FamilyStore::CHECKBOX_COLUMNS, 5 => FamilyStore::COLUMNS }
     version = snapshot['version'] if snapshot.is_a?(Hash)
     columns = versions[version]
     records = snapshot['records'] if columns
-    sources = snapshot['sources'] if version == 4
-    unless columns && rows_match?(records, columns) && (version != 4 || rows_match?(sources, FamilyStore::SOURCE_COLUMNS))
+    includes_sources = [4, 5].include?(version)
+    sources = snapshot['sources'] if includes_sources
+    unless columns && rows_match?(records, columns) && (!includes_sources || rows_match?(sources, FamilyStore::SOURCE_COLUMNS))
       abort 'Invalid family backup'
     end
 

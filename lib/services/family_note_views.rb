@@ -36,20 +36,54 @@ class FamilyNoteViews
     'Не удалось закрепить заметку. Проверьте, что бот может отправлять и закреплять сообщения в группе.'
   end
 
+  def unpin(note_id)
+    note = @store.note(@group_id, note_id)
+    return 'Заметка не найдена.' unless note
+    return 'Заметка пока не опубликована в группе.' unless note['group_message_id']
+
+    result = @bot.unpin_message(@group_id, note['group_message_id'])
+    if result == :missing
+      @store.remember_group_message(@group_id, note_id, nil)
+      return 'Сообщение заметки уже удалено из группы.'
+    end
+
+    result ? "Заметка ##{note_id} откреплена в группе." : 'Не удалось открепить заметку. Попробуйте ещё раз.'
+  end
+
+  def edit(note_id, body)
+    note = @store.note(@group_id, note_id)
+    return 'Заметка не найдена.' unless note
+    return if body == note['body']
+
+    items = checkbox_items(body.lines(chomp: true))
+    enabled = enabled?(note)
+    if enabled && items.size > MAX_CHECKBOXES
+      return "В заметке можно использовать до #{MAX_CHECKBOXES} чекбоксов."
+    end
+
+    marks = updated_marks(note, body, items)
+    note.merge!('body' => body, 'checkboxes' => enabled ? 1 : 0, 'checked_lines' => marks.join(','),
+                'revision' => note['revision'] + 1)
+    @store.update_note(@group_id, note_id, body, note['checkboxes'], note['checked_lines'])
+    sync_group(note) if note['group_message_id']
+    nil
+  end
+
   def delete(note_id)
     note = @store.note(@group_id, note_id)
-    return false unless note && @store.delete_note(@group_id, note_id)
+    return 'Заметка не найдена.' unless note
 
-    if (message_id = note['group_message_id'])
-      @bot.unpin_message(@group_id, message_id)
-      @bot.edit_message(@group_id, message_id, "Заметка ##{note_id} удалена.", [])
+    if note['group_message_id'] && !remove_group_message(note)
+      return 'Не удалось убрать сообщение заметки в группе. Попробуйте удалить заметку ещё раз.'
     end
-    true
+
+    @store.delete_note(@group_id, note_id)
+    "Заметка ##{note_id} удалена."
   end
 
   def handle_callback(query)
     data = query['data'].to_s
-    action, group_id, note_id, line, state = data.split(':', -1)
+    action, group_id, note_id, line, state, revision, extra = data.split(':', -1)
     chat_id = query.dig('message', 'chat', 'id')
     if !@store || group_id != @group_id.to_s || !note_chat?(query) || !note_id&.match?(/\A[1-9]\d{0,9}\z/)
       return @bot.answer_callback(query['id'], 'Кнопка недоступна.')
@@ -57,8 +91,9 @@ class FamilyNoteViews
 
     case action
     when 'toggle'
-      if line&.match?(/\A\d{1,3}\z/) && %w[0 1].include?(state)
-        return toggle(query, note_id.to_i, line.to_i, state == '1', chat_id)
+      if line&.match?(/\A\d{1,3}\z/) && %w[0 1].include?(state) && !extra &&
+         (revision.nil? || revision.match?(/\A\d{1,19}\z/))
+        return toggle(query, note_id.to_i, line.to_i, state == '1', chat_id, revision.to_i)
       end
     when 'mode'
       return change_mode(query, note_id.to_i, line == '1', chat_id) if %w[0 1].include?(line) && !state
@@ -77,6 +112,30 @@ class FamilyNoteViews
 
   private
 
+  def remove_group_message(note)
+    message_id = note['group_message_id']
+    return true if @bot.delete_message(@group_id, message_id)
+
+    unpinned = @bot.unpin_message(@group_id, message_id)
+    return true if unpinned == :missing
+    return false unless unpinned
+
+    @bot.edit_message(@group_id, message_id, "Заметка ##{note['id']} удалена.", [])
+  end
+
+  def updated_marks(note, body, items)
+    previous_marks = marked_lines(note)
+    by_label = Hash.new { |hash, label| hash[label] = [] }
+    checkbox_items(note['body'].lines(chomp: true)).each do |index, label|
+      by_label[label] << previous_marks.include?(index)
+    end
+    explicit = marked_lines({ 'body' => body })
+    items.filter_map do |index, label|
+      previously_checked = by_label[label].shift
+      index if previously_checked || explicit.include?(index)
+    end
+  end
+
   def note_chat?(query)
     return false unless query.dig('from', 'id') && !query.dig('from', 'is_bot')
 
@@ -89,9 +148,12 @@ class FamilyNoteViews
     end
   end
 
-  def toggle(query, note_id, line, checked, chat_id)
+  def toggle(query, note_id, line, checked, chat_id, revision)
     note = @store.note(@group_id, note_id)
     return @bot.answer_callback(query['id'], 'Пункт больше не доступен.') unless note && enabled?(note)
+    if note['revision'] != revision
+      return @bot.answer_callback(query['id'], 'Заметка изменилась. Откройте свежую карточку через /open.')
+    end
     unless checkbox_items(note['body'].lines(chomp: true)).key?(line)
       return @bot.answer_callback(query['id'], 'Пункт больше не доступен.')
     end
@@ -146,6 +208,7 @@ class FamilyNoteViews
     lines = note.fetch('body').lines(chomp: true)
     items = enabled ? checkbox_items(lines) : {}
     checked_lines = marked_lines(note)
+    revision = note['revision'].positive? ? ":#{note['revision']}" : ''
     buttons = []
     text_lines = lines.map.with_index do |line, index|
       item = items[index]
@@ -156,7 +219,7 @@ class FamilyNoteViews
 
       checked = checked_lines.include?(index)
       label = "#{checked ? '✅' : '⬜'} #{item}"
-      buttons << [{ text: label, callback_data: "toggle:#{@group_id}:#{id}:#{index}:#{checked ? 0 : 1}" }]
+      buttons << [{ text: label, callback_data: "toggle:#{@group_id}:#{id}:#{index}:#{checked ? 0 : 1}#{revision}" }]
       label
     end
 

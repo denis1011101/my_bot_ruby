@@ -7,7 +7,8 @@ require 'sqlite3'
 class FamilyStore
   LEGACY_COLUMNS = %w[chat_id id author_id body due_at sent_at].freeze
   PIN_COLUMNS = (LEGACY_COLUMNS + %w[group_message_id]).freeze
-  COLUMNS = (PIN_COLUMNS + %w[checkboxes checked_lines]).freeze
+  CHECKBOX_COLUMNS = (PIN_COLUMNS + %w[checkboxes checked_lines]).freeze
+  COLUMNS = (CHECKBOX_COLUMNS + %w[revision]).freeze
   SOURCE_COLUMNS = %w[chat_id id source_chat_id source_message_id].freeze
 
   def initialize(path)
@@ -27,6 +28,7 @@ class FamilyStore
         group_sync_pending INTEGER NOT NULL DEFAULT 0,
         checkboxes INTEGER CHECK (checkboxes IN (0, 1)),
         checked_lines TEXT,
+        revision INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (chat_id, id)
       ) STRICT
     SQL
@@ -43,6 +45,9 @@ class FamilyStore
       end
       unless columns.include?('checked_lines')
         @db.execute('ALTER TABLE family_records ADD COLUMN checked_lines TEXT')
+      end
+      unless columns.include?('revision')
+        @db.execute('ALTER TABLE family_records ADD COLUMN revision INTEGER NOT NULL DEFAULT 0')
       end
       create_sources unless @db.table_info('family_record_sources').any?
       import_existing_sources
@@ -73,7 +78,7 @@ class FamilyStore
 
   def note(chat_id, id)
     @db.get_first_row(<<~SQL, [chat_id, id])
-      SELECT id, body, group_message_id, checkboxes, checked_lines
+      SELECT id, body, group_message_id, checkboxes, checked_lines, revision
       FROM family_records WHERE chat_id = ? AND id = ? AND due_at IS NULL
     SQL
   end
@@ -81,6 +86,14 @@ class FamilyStore
   def update_checkboxes(chat_id, id, checkboxes, checked_lines)
     @db.execute(<<~SQL, [checkboxes, checked_lines, chat_id, id])
       UPDATE family_records SET checkboxes = ?, checked_lines = ?, group_sync_pending = (group_message_id IS NOT NULL)
+      WHERE chat_id = ? AND id = ? AND due_at IS NULL
+    SQL
+  end
+
+  def update_note(chat_id, id, body, checkboxes, checked_lines)
+    @db.execute(<<~SQL, [body, checkboxes, checked_lines, chat_id, id])
+      UPDATE family_records SET body = ?, checkboxes = ?, checked_lines = ?, revision = revision + 1,
+                                group_sync_pending = (group_message_id IS NOT NULL)
       WHERE chat_id = ? AND id = ? AND due_at IS NULL
     SQL
   end
@@ -94,7 +107,7 @@ class FamilyStore
 
   def notes_to_sync(chat_id)
     @db.execute(<<~SQL, [chat_id])
-      SELECT id, body, group_message_id, checkboxes, checked_lines
+      SELECT id, body, group_message_id, checkboxes, checked_lines, revision
       FROM family_records WHERE chat_id = ? AND group_sync_pending = 1
     SQL
   end
@@ -104,6 +117,20 @@ class FamilyStore
       SELECT id, body, due_at FROM family_records
       WHERE chat_id = ? AND due_at IS NOT NULL AND sent_at IS NULL ORDER BY due_at, id
     SQL
+  end
+
+  def reminder(chat_id, id)
+    @db.get_first_row(<<~SQL, [chat_id, id])
+      SELECT body FROM family_records WHERE chat_id = ? AND id = ? AND due_at IS NOT NULL AND sent_at IS NULL
+    SQL
+  end
+
+  def update_reminder(chat_id, id, due_at, body)
+    @db.execute(<<~SQL, [due_at, body, chat_id, id])
+      UPDATE family_records SET due_at = ?, body = ?
+      WHERE chat_id = ? AND id = ? AND due_at IS NOT NULL AND sent_at IS NULL
+    SQL
+    @db.changes.positive?
   end
 
   def delete_note(chat_id, id)
@@ -124,7 +151,7 @@ class FamilyStore
 
   def records
     @db.execute(<<~SQL)
-      SELECT chat_id, id, author_id, body, due_at, sent_at, group_message_id, checkboxes, checked_lines
+      SELECT chat_id, id, author_id, body, due_at, sent_at, group_message_id, checkboxes, checked_lines, revision
       FROM family_records ORDER BY chat_id, id
     SQL
   end
@@ -132,7 +159,7 @@ class FamilyStore
   def snapshot
     @db.transaction do
       sources = @db.execute('SELECT chat_id, id, source_chat_id, source_message_id FROM family_record_sources ORDER BY chat_id, id')
-      { 'version' => 4, 'records' => records, 'sources' => sources }
+      { 'version' => 5, 'records' => records, 'sources' => sources }
     end
   end
 
@@ -143,11 +170,12 @@ class FamilyStore
       end
 
       records.each do |record|
-        values = record.values_at(*COLUMNS) << (record['group_message_id'] ? 1 : 0)
+        values = record.values_at(*CHECKBOX_COLUMNS) + [record.fetch('revision', 0), record['group_message_id'] ? 1 : 0]
         @db.execute(<<~SQL, values)
           INSERT INTO family_records (
-            chat_id, id, author_id, body, due_at, sent_at, group_message_id, checkboxes, checked_lines, group_sync_pending
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            chat_id, id, author_id, body, due_at, sent_at, group_message_id, checkboxes, checked_lines,
+            revision, group_sync_pending
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         SQL
       end
       restore_sources(sources)
