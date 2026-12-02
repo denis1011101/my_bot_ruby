@@ -9,6 +9,12 @@ require_relative '../utils/logger'
 # Telegram API transport with a persisted polling cursor.
 class TelegramBot
   UPDATE_LIMIT = 100
+  MISSING_MESSAGES = {
+    'pinChatMessage' => 'message to pin not found',
+    'unpinChatMessage' => 'message to unpin not found',
+    'editMessageText' => 'message to edit not found',
+    'deleteMessage' => 'message to delete not found'
+  }.freeze
 
   attr_reader :token, :admin_chat_id, :file, :yaml_manager
 
@@ -42,6 +48,10 @@ class TelegramBot
 
   def unpin_message(chat_id, message_id)
     request(:post, 'unpinChatMessage', body: { chat_id: chat_id, message_id: message_id })
+  end
+
+  def delete_message(chat_id, message_id)
+    request(:post, 'deleteMessage', body: { chat_id: chat_id, message_id: message_id })
   end
 
   def answer_callback(id, text = nil)
@@ -94,9 +104,10 @@ class TelegramBot
     return payload['result'] if response.success? && payload.is_a?(Hash) && payload['ok']
     if response.status == 400 && payload.is_a?(Hash)
       description = payload['description'].to_s
-      return :missing if endpoint == 'pinChatMessage' && description.include?('message to pin not found')
-      return :missing if endpoint == 'editMessageText' && description.include?('message to edit not found')
+      missing = MISSING_MESSAGES[endpoint]
+      return :missing if missing && description.include?(missing)
       return true if endpoint == 'editMessageText' && description.include?('message is not modified')
+      return true if endpoint == 'unpinChatMessage' && description.include?('message is not pinned')
     end
 
     Utils.log "Telegram #{endpoint} failed (HTTP #{response.status})"

@@ -9,6 +9,14 @@ RSpec.describe CommandProcessor do
   let(:message_formatter) { double('MessageFormatter') }
   let(:processor) { described_class.new(yaml_manager, telegram_bot, message_formatter) }
 
+  it 'shows family commands alongside personal commands for both help spellings' do
+    processor = described_class.new(yaml_manager, telegram_bot, message_formatter, family_help: '/reminders')
+
+    %w[help /help].each { |text| processor.process_command(text) }
+
+    expect(telegram_bot).to have_received(:send_message).with(a_string_including('word', 'Семейный чат', '/reminders')).twice
+  end
+
   describe '#custom_timer' do
     before do
       allow(processor).to receive(:sleep)
