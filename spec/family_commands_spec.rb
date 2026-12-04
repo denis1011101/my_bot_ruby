@@ -94,7 +94,7 @@ RSpec.describe FamilyCommands do
     commands.handle_callback(callback(pin_button[:callback_data], target: 99, author_id: 99, type: 'private'))
     commands.process(message('/pin 42', target: 99, author_id: 99, type: 'private'))
 
-    expect(telegram_bot).to have_received(:publish_message).with(chat_id, '#42 · Список покупок', [[mode_button]]).once
+    expect(telegram_bot).to have_received(:publish_message).with(chat_id, '#42 · Список покупок', []).once
     expect(telegram_bot).to have_received(:pin_message).with(chat_id, 500).twice
     expect(@store.note(chat_id, 42)['group_message_id']).to eq(500)
   end
@@ -157,23 +157,39 @@ RSpec.describe FamilyCommands do
     expect(telegram_bot).to have_received(:edit_message).with(chat_id, 500, "#42 · Покупки\n✅ Молоко", any_args).twice
   end
 
-  it 'switches a plain note between text and checkboxes while keeping the checked items' do
+  it 'does not offer the checkbox mode button in the group' do
+    commands.process(message("/note Покупки\n- [ ] Молоко"))
+    item = { text: '⬜ Молоко', callback_data: "toggle:#{chat_id}:42:1:1" }
+    expect(telegram_bot).to have_received(:publish_message).with(chat_id, "#42 · Покупки\n⬜ Молоко", [[item]])
+  end
+
+  it 'switches a plain note between text and checkboxes only from the private chat' do
     body = "Покупки\nМолоко\n- Хлеб"
     commands.process(message("/note #{body}"))
     enable = "mode:#{chat_id}:42:1"
     disable = "mode:#{chat_id}:42:0"
-    expect(telegram_bot).to have_received(:publish_message)
-      .with(chat_id, "#42 · #{body}", [[{ text: 'С чекбоксами', callback_data: enable }]])
+    expect(telegram_bot).to have_received(:publish_message).with(chat_id, "#42 · #{body}", [])
 
     commands.handle_callback(callback(enable))
+    expect(@store.note(chat_id, 42)['checkboxes']).to be_nil
+    expect(telegram_bot).to have_received(:answer_callback).with('click', 'Кнопка недоступна.')
+
+    private_callback = lambda do |data|
+      callback(data, target: 99, author_id: 99, type: 'private', message_id: 501)
+    end
+    commands.handle_callback(private_callback.call(enable))
     commands.handle_callback(callback("toggle:#{chat_id}:42:1:1"))
-    commands.handle_callback(callback(disable, target: 99, author_id: 99, type: 'private', message_id: 501))
+    commands.handle_callback(callback(disable))
+    expect(@store.note(chat_id, 42)['checkboxes']).to eq(1)
+    commands.handle_callback(private_callback.call(disable))
     commands.handle_callback(callback("toggle:#{chat_id}:42:1:0"))
     expect(@store.note(chat_id, 42).values_at('body', 'checkboxes', 'checked_lines')).to eq([body, 0, '1'])
+    expect(telegram_bot).to have_received(:edit_message).with(chat_id, 500, "#42 · #{body}", [])
     expect(telegram_bot).to have_received(:edit_message)
-      .with(chat_id, 500, "#42 · #{body}", [[{ text: 'С чекбоксами', callback_data: enable }]])
+      .with(99, 501, "#42 · #{body}", [[{ text: 'С чекбоксами', callback_data: enable }],
+                                       [{ text: '📌 Закрепить в группе', callback_data: "pin:#{chat_id}:42" }]])
 
-    commands.handle_callback(callback(enable))
+    commands.handle_callback(private_callback.call(enable))
     expect(@store.note(chat_id, 42).values_at('checkboxes', 'checked_lines')).to eq([1, '1'])
     expect(telegram_bot).to have_received(:edit_message)
       .with(chat_id, 500, "#42 · Покупки\n✅ Молоко\n⬜ Хлеб", any_args).twice
