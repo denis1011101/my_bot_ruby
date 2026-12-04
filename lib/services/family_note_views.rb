@@ -96,7 +96,9 @@ class FamilyNoteViews
         return toggle(query, note_id.to_i, line.to_i, state == '1', chat_id, revision.to_i)
       end
     when 'mode'
-      return change_mode(query, note_id.to_i, line == '1', chat_id) if %w[0 1].include?(line) && !state
+      if chat_id == @bot.admin_chat_id.to_i && %w[0 1].include?(line) && !state
+        return change_mode(query, note_id.to_i, line == '1', chat_id)
+      end
     when 'pin'
       return @bot.answer_callback(query['id'], pin(note_id.to_i)) if chat_id == @bot.admin_chat_id.to_i && !line
     end
@@ -224,8 +226,8 @@ class FamilyNoteViews
       label
     end
 
-    buttons << [{ text: enabled ? 'Без чекбоксов' : 'С чекбоксами', callback_data: "mode:#{@group_id}:#{id}:#{enabled ? 0 : 1}" }]
     if chat_id == @bot.admin_chat_id.to_i
+      buttons << [{ text: enabled ? 'Без чекбоксов' : 'С чекбоксами', callback_data: "mode:#{@group_id}:#{id}:#{enabled ? 0 : 1}" }]
       buttons << [{ text: '📌 Закрепить в группе', callback_data: "pin:#{@group_id}:#{id}" }]
     end
     ["##{id} · #{text_lines.join("\n")}", buttons]
