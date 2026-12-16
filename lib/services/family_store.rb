@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'fileutils'
+require 'json'
 require 'sqlite3'
 
 # SQLite storage for family records, scoped to the Telegram chat.
@@ -30,6 +31,16 @@ class FamilyStore
         checked_lines TEXT,
         revision INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (chat_id, id)
+      ) STRICT
+    SQL
+    # Private drafts survive one-shot polling runs and stay out of family snapshots.
+    @db.execute(<<~SQL)
+      CREATE TABLE IF NOT EXISTS note_drafts (
+        group_id INTEGER NOT NULL,
+        owner_id INTEGER NOT NULL,
+        data TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (group_id, owner_id)
       ) STRICT
     SQL
     @db.transaction(:immediate) do
@@ -74,6 +85,22 @@ class FamilyStore
 
   def notes(chat_id)
     @db.execute('SELECT id, body FROM family_records WHERE chat_id = ? AND due_at IS NULL ORDER BY id DESC', [chat_id])
+  end
+
+  def save_note_draft(group_id, owner_id, draft)
+    @db.execute(<<~SQL, [group_id, owner_id, JSON.generate(draft), Time.now.to_i + 900])
+      INSERT OR REPLACE INTO note_drafts (group_id, owner_id, data, expires_at) VALUES (?, ?, ?, ?)
+    SQL
+  end
+
+  def note_draft(group_id, owner_id)
+    @db.execute('DELETE FROM note_drafts WHERE expires_at <= ?', [Time.now.to_i])
+    data = @db.get_first_value('SELECT data FROM note_drafts WHERE group_id = ? AND owner_id = ?', [group_id, owner_id])
+    JSON.parse(data) if data
+  end
+
+  def clear_note_draft(group_id, owner_id)
+    @db.execute('DELETE FROM note_drafts WHERE group_id = ? AND owner_id = ?', [group_id, owner_id])
   end
 
   def note(chat_id, id)

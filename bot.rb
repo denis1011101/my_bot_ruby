@@ -23,7 +23,9 @@ family_chat_id = Integer(FAMILY_CHAT_ID, 10) unless FAMILY_CHAT_ID.to_s.empty?
 abort 'FAMILY_CHAT_ID must be a negative Telegram group ID' if family_chat_id && !family_chat_id.negative?
 family_store = FamilyStore.new(FAMILY_DB_PATH) if family_chat_id
 family_commands = FamilyCommands.new(family_store, telegram_bot, family_chat_id)
-command_processor = CommandProcessor.new(yaml_manager, telegram_bot, message_formatter, family_help: family_commands.private_help)
+command_processor = CommandProcessor.new(yaml_manager, telegram_bot, message_formatter,
+                                         family_help: family_commands.private_help,
+                                         family_buttons: family_commands.private_buttons)
 
 def listen(telegram_bot, command_processor, family_commands, timeout:)
   timers = []

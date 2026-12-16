@@ -90,7 +90,8 @@ RSpec.describe FamilyCommands do
     pin_button = { text: '📌 Закрепить в группе', callback_data: "pin:#{chat_id}:42" }
     mode_button = { text: 'С чекбоксами', callback_data: "mode:#{chat_id}:42:1" }
     commands.process(message('/open 42', target: 99, author_id: 99, type: 'private'))
-    expect(telegram_bot).to have_received(:publish_message).with(99, '#42 · Список покупок', [[mode_button], [pin_button]])
+    expect(telegram_bot).to have_received(:publish_message)
+      .with(99, '#42 · Список покупок', [a_collection_including(mode_button), a_collection_including(pin_button)])
     commands.handle_callback(callback(pin_button[:callback_data], target: 99, author_id: 99, type: 'private'))
     commands.process(message('/pin 42', target: 99, author_id: 99, type: 'private'))
 
@@ -119,7 +120,7 @@ RSpec.describe FamilyCommands do
     commands.process(message('/note', target: 99, author_id: 99, type: 'private'))
 
     expect(telegram_bot).to have_received(:send_message)
-      .with('Напишите /note и текст заметки (до 500 символов).', chat_id: 99, parse_mode: nil)
+      .with(a_string_including('Новая семейная заметка', '500'), chat_id: 99, buttons: [[a_hash_including(text: 'Отмена')]])
     expect(@store.notes(chat_id)).to be_empty
   end
 
@@ -186,8 +187,11 @@ RSpec.describe FamilyCommands do
     expect(@store.note(chat_id, 42).values_at('body', 'checkboxes', 'checked_lines')).to eq([body, 0, '1'])
     expect(telegram_bot).to have_received(:edit_message).with(chat_id, 500, "#42 · #{body}", [])
     expect(telegram_bot).to have_received(:edit_message)
-      .with(99, 501, "#42 · #{body}", [[{ text: 'С чекбоксами', callback_data: enable }],
-                                       [{ text: '📌 Закрепить в группе', callback_data: "pin:#{chat_id}:42" }]])
+      .with(99, 501, "#42 · #{body}", [
+              [{ text: '✏️ Изменить', callback_data: "edit:#{chat_id}:42" }, { text: 'С чекбоксами', callback_data: enable }],
+              [{ text: '📌 Закрепить в группе', callback_data: "pin:#{chat_id}:42" },
+               { text: 'Все заметки', callback_data: "notes:#{chat_id}:0" }]
+            ])
 
     commands.handle_callback(private_callback.call(enable))
     expect(@store.note(chat_id, 42).values_at('checkboxes', 'checked_lines')).to eq([1, '1'])

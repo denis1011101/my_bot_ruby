@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'date'
+require_relative 'family_note_dialog'
 require_relative 'family_note_views'
 
 # Commands and notifications for the configured family chat.
@@ -21,7 +22,7 @@ class FamilyCommands
   }.freeze
   PRIVATE_COMMANDS = HELP_COMMANDS.keys.freeze
   HELP_TIPS = <<~TEXT.strip.freeze
-    Для списка добавьте пункты с новой строки, откройте заметку в личке с ботом через /open и нажмите «С чекбоксами».
+    Для списка напишите заголовок и каждый пункт с новой строки. В личке откройте заметку и нажмите «С чекбоксами».
     Для напоминания укажите «сегодня», «завтра» или дату ДД.ММ.ГГГГ и время ЧЧ:ММ по Екатеринбургу.
   TEXT
 
@@ -30,10 +31,13 @@ class FamilyCommands
     @telegram_bot = telegram_bot
     @chat_id = chat_id
     @note_views = FamilyNoteViews.new(store, telegram_bot, chat_id)
+    @dialog = FamilyNoteDialog.new(store, telegram_bot, chat_id, @note_views) if store
   end
 
   def process(message)
     chat = message['chat']
+    return true if @dialog&.process(message)
+
     match = %r{\A/([a-z]+)(?:@([a-z0-9_]+))?(?:\s+(.+))?\z}mi.match(message['text'].strip)
     return unless match
 
@@ -63,6 +67,8 @@ class FamilyCommands
   end
 
   def handle_callback(query)
+    return @dialog.handle_callback(query) if @dialog&.handles?(query)
+
     @note_views.handle_callback(query)
   end
 
@@ -71,7 +77,13 @@ class FamilyCommands
   end
 
   def private_help
-    help_text(PRIVATE_COMMANDS) if @store
+    return unless @store
+
+    "Нажмите «Заметки», чтобы создать или изменить заметку.\n\n#{help_text(PRIVATE_COMMANDS)}"
+  end
+
+  def private_buttons
+    @dialog&.menu_buttons
   end
 
   def deliver_due(now = Time.now)
@@ -109,6 +121,8 @@ class FamilyCommands
 
   def add_note(body, message)
     chat_id = message.fetch('chat').fetch('id')
+    return @dialog.start if body.empty? && chat_id != @chat_id
+
     unless valid_body?(body)
       return reply('Напишите /note и текст заметки (до 500 символов).', chat_id: chat_id)
     end
@@ -182,12 +196,17 @@ class FamilyCommands
   end
 
   def show_notes(chat_id)
+    return @dialog.list if chat_id != @chat_id
+
     notes = @store.notes(@chat_id)
     show_list(notes.map { |note| "##{note['id']} · #{note['body']}" }, 'Заметок пока нет.', chat_id: chat_id)
   end
 
   def edit_note(argument, chat_id)
     id, body = argument.split(/\s+/, 2)
+    return @dialog.list if argument.empty?
+    return @dialog.start(id.to_i) if valid_id?(id) && !body
+
     unless valid_id?(id) && valid_body?(body)
       return reply('Укажите ID и новый текст (до 500 символов). Пример: /editnote 42 Список покупок', chat_id: chat_id)
     end
