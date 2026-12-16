@@ -59,4 +59,22 @@ RSpec.describe TelegramBot do
     expect(bot.send_message('Ключи <на полке>', chat_id: -100123, parse_mode: nil)).to be(true)
     stubs.verify_stubbed_calls
   end
+
+  it 'sends inline buttons together with formatted private help' do
+    buttons = [[{ text: 'Заметки', callback_data: 'notes:-123:0' }]]
+    stubs = Faraday::Adapter::Test::Stubs.new do |stub|
+      stub.post("/bot#{token}/sendMessage") do |env|
+        expect(JSON.parse(env.body, symbolize_names: true)).to eq(
+          chat_id: admin_chat_id, text: '<b>Семейный чат</b>', parse_mode: 'html',
+          reply_markup: { inline_keyboard: buttons }
+        )
+        [200, {}, JSON.generate(ok: true, result: { message_id: 1 })]
+      end
+    end
+    connection = Faraday.new { |builder| builder.adapter :test, stubs }
+    allow(Faraday).to receive(:default_connection).and_return(connection)
+
+    expect(bot.send_message('<b>Семейный чат</b>', buttons: buttons)).to be(true)
+    stubs.verify_stubbed_calls
+  end
 end

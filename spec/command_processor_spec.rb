@@ -10,11 +10,14 @@ RSpec.describe CommandProcessor do
   let(:processor) { described_class.new(yaml_manager, telegram_bot, message_formatter) }
 
   it 'shows family commands alongside personal commands for both help spellings' do
-    processor = described_class.new(yaml_manager, telegram_bot, message_formatter, family_help: '/reminders')
+    buttons = [[{ text: 'Заметки', callback_data: 'notes:-123:0' }]]
+    processor = described_class.new(yaml_manager, telegram_bot, message_formatter,
+                                    family_help: '/reminders', family_buttons: buttons)
 
     %w[help /help].each { |text| processor.process_command(text) }
 
-    expect(telegram_bot).to have_received(:send_message).with(a_string_including('word', 'Семейный чат', '/reminders')).twice
+    expect(telegram_bot).to have_received(:send_message)
+      .with(a_string_including('word', 'Семейный чат', '/reminders'), buttons: buttons).twice
   end
 
   describe '#custom_timer' do

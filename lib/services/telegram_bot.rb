@@ -26,9 +26,10 @@ class TelegramBot
     @state_manager = StateManager.new
   end
 
-  def send_message(message, chat_id: admin_chat_id, parse_mode: 'html')
+  def send_message(message, chat_id: admin_chat_id, parse_mode: 'html', buttons: nil)
     body = { chat_id: chat_id, text: message }
     body[:parse_mode] = parse_mode if parse_mode
+    body[:reply_markup] = { inline_keyboard: buttons } if buttons
     !request(:post, 'sendMessage', body: body).nil?
   end
 

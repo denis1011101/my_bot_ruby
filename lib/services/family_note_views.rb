@@ -11,12 +11,18 @@ class FamilyNoteViews
     @group_id = group_id
   end
 
-  def open(note_id, chat_id)
+  def open(note_id, chat_id, replace: nil)
     note = @store.note(@group_id, note_id)
     return @bot.send_message('Заметка не найдена.', chat_id: chat_id, parse_mode: nil) unless note
     return publish_to_group(note) if chat_id == @group_id && !note['group_message_id']
 
-    @bot.publish_message(chat_id, *render(note, chat_id))
+    text, buttons = render(note, chat_id)
+    if replace
+      result = @bot.edit_message(chat_id, replace, text, buttons)
+      return replace if result && result != :missing
+    end
+
+    @bot.publish_message(chat_id, text, buttons)
   end
 
   def pin(note_id)
@@ -50,9 +56,12 @@ class FamilyNoteViews
     result ? "Заметка ##{note_id} откреплена в группе." : 'Не удалось открепить заметку. Попробуйте ещё раз.'
   end
 
-  def edit(note_id, body)
+  def edit(note_id, body, revision: nil)
     note = @store.note(@group_id, note_id)
     return 'Заметка не найдена.' unless note
+    if revision && note['revision'] != revision
+      return 'Заметка уже изменилась. Откройте её заново и проверьте текст.'
+    end
     return if body == note['body']
 
     items = checkbox_items(body.lines(chomp: true))
@@ -101,6 +110,14 @@ class FamilyNoteViews
       end
     when 'pin'
       return @bot.answer_callback(query['id'], pin(note_id.to_i)) if chat_id == @bot.admin_chat_id.to_i && !line
+    when 'actions'
+      if chat_id == @bot.admin_chat_id.to_i && !line
+        note = @store.note(@group_id, note_id.to_i)
+        return @bot.answer_callback(query['id'], 'Заметка не найдена.') unless note
+
+        @bot.answer_callback(query['id'])
+        return @bot.publish_message(chat_id, "Заметка ##{note_id}", owner_buttons(note['id'], enabled?(note)))
+      end
     end
 
     @bot.answer_callback(query['id'], 'Кнопка недоступна.')
@@ -226,11 +243,22 @@ class FamilyNoteViews
       label
     end
 
-    if chat_id == @bot.admin_chat_id.to_i
-      buttons << [{ text: enabled ? 'Без чекбоксов' : 'С чекбоксами', callback_data: "mode:#{@group_id}:#{id}:#{enabled ? 0 : 1}" }]
-      buttons << [{ text: '📌 Закрепить в группе', callback_data: "pin:#{@group_id}:#{id}" }]
-    end
+    buttons.concat(owner_buttons(id, enabled, buttons.size)) if chat_id == @bot.admin_chat_id.to_i
     ["##{id} · #{text_lines.join("\n")}", buttons]
+  end
+
+  def owner_buttons(id, enabled, item_count = 0)
+    mode = { text: enabled ? 'Без чекбоксов' : 'С чекбоксами',
+             callback_data: "mode:#{@group_id}:#{id}:#{enabled ? 0 : 1}" }
+    if item_count > MAX_CHECKBOXES - 2
+      return [[mode], [{ text: 'Управление заметкой', callback_data: "actions:#{@group_id}:#{id}" }]]
+    end
+
+    pin = { text: '📌 Закрепить в группе', callback_data: "pin:#{@group_id}:#{id}" }
+    [
+      [{ text: '✏️ Изменить', callback_data: "edit:#{@group_id}:#{id}" }, mode],
+      [pin, { text: 'Все заметки', callback_data: "notes:#{@group_id}:0" }]
+    ]
   end
 
   def enabled?(note)

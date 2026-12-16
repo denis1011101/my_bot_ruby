@@ -12,11 +12,12 @@ class CommandProcessor
     custom_timer: %w[timer t]
   }.freeze
 
-  def initialize(yaml_manager, telegram_bot, message_formatter, family_help: nil)
+  def initialize(yaml_manager, telegram_bot, message_formatter, family_help: nil, family_buttons: nil)
     @yaml_manager = yaml_manager
     @telegram_bot = telegram_bot
     @message_formatter = message_formatter
     @family_help = family_help
+    @family_buttons = family_buttons
   end
 
   def process_command(message)
@@ -82,7 +83,7 @@ class CommandProcessor
 
     text = "Личные команды:\n#{formatted_commands}"
     text += "\n\n<b>Семейный чат</b>\n#{@family_help}" if @family_help
-    @telegram_bot.send_message(text)
+    @telegram_bot.send_message(text, buttons: @family_buttons)
   end
 
   DEFAULT_TIMER_SECONDS = 180
